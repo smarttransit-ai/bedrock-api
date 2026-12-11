@@ -1,10 +1,15 @@
 import json
 import os
+import time
+from datetime import UTC, datetime, timedelta
 
 import boto3
 import pricing
-from pricing import compute_cost
-from pricing_store import PRICING_OBJECT_KEY, save_live_catalog
+import pricing_refresh
+import pytest
+from conftest import litellm_raw_from_catalog
+from pricing import DEFAULT_PRICING, compute_cost
+from pricing_store import PRICING_OBJECT_KEY, load_live_object, save_live_catalog
 
 
 def _set_live(catalog: dict) -> None:
@@ -13,6 +18,43 @@ def _set_live(catalog: dict) -> None:
         boto3.client("s3", region_name="us-east-1"), catalog, {"entry_count": len(catalog)}
     )
     pricing.invalidate_cache()
+
+
+# Auto-refresh helpers (conftest turns auto-refresh off; tests opt in via _stub_litellm).
+SONNET = "us.anthropic.claude-sonnet-4-6"
+_SONNET_AT_7 = {SONNET: {"standard": {"input_usd_micros_per_1k": 7, "output_usd_micros_per_1k": 7}}}
+_BASE_INPUT = DEFAULT_PRICING[SONNET]["standard"]["input_usd_micros_per_1k"]
+
+
+def _stub_litellm(monkeypatch, factor: float = 1.0, fail: bool = False) -> list:
+    """Enable auto-refresh and stub the litellm fetch; return the list of fetch calls."""
+    monkeypatch.setattr(pricing, "_PRICING_MAX_AGE", 86400.0)
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        if fail:
+            raise RuntimeError("litellm down")
+        return litellm_raw_from_catalog(DEFAULT_PRICING, factor)
+
+    monkeypatch.setattr(pricing_refresh, "fetch_litellm", fetch)
+    return calls
+
+
+def _write(catalog: dict, fetched_at: str | None) -> None:
+    meta = {"entry_count": len(catalog)}
+    if fetched_at is not None:
+        meta["fetched_at"] = fetched_at
+    save_live_catalog(boto3.client("s3", region_name="us-east-1"), catalog, meta)
+    pricing.invalidate_cache()
+
+
+def _ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def _sonnet_input_cost() -> int:
+    return compute_cost(SONNET, "standard", 1000, 0, 0, 0)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -390,3 +432,58 @@ def test_a_cached_responses_request_costs_less_than_an_uncached_one(pricing_buck
     # And the hit must be far cheaper than billing all 3092 at the full input rate would be.
     naive_full_rate = (3092 * 1100) // 1000
     assert warm_cost < naive_full_rate
+
+
+# ---------------------------------------------------------------------------
+# Auto-refresh of a stale or absent live catalog.
+# ---------------------------------------------------------------------------
+
+
+def test_fresh_catalog_is_not_refreshed(pricing_bucket, monkeypatch):
+    calls = _stub_litellm(monkeypatch)
+    _write(_SONNET_AT_7, _ago(0.5))
+    assert _sonnet_input_cost() == 7
+    assert calls == []
+
+
+# Stale, absent, or undated (only a hand-edited object lacks fetched_at).
+@pytest.mark.parametrize("state", ["stale", "absent", "undated"])
+def test_stale_or_absent_catalog_is_refreshed_and_billed_at_new_rates(
+    pricing_bucket, monkeypatch, state
+):
+    calls = _stub_litellm(monkeypatch, factor=2.0)
+    if state != "absent":
+        _write(_SONNET_AT_7, _ago(2) if state == "stale" else None)
+    assert _sonnet_input_cost() == 2 * _BASE_INPUT
+    assert len(calls) == 1
+    meta = load_live_object(boto3.client("s3", region_name="us-east-1"))["meta"]
+    assert datetime.fromisoformat(meta["fetched_at"]) > datetime.now(UTC) - timedelta(minutes=1)
+
+
+def test_absent_catalog_with_failed_refresh_bills_default(pricing_bucket, monkeypatch):
+    calls = _stub_litellm(monkeypatch, fail=True)
+    assert _sonnet_input_cost() == _BASE_INPUT
+    assert len(calls) == 1
+    assert pricing._PRICING_CACHE_TTL == pricing._PRICING_TTL
+
+
+def test_failed_refresh_keeps_current_rates_and_backs_off(pricing_bucket, monkeypatch):
+    calls = _stub_litellm(monkeypatch, fail=True)
+    _write(_SONNET_AT_7, _ago(2))
+    assert _sonnet_input_cost() == 7  # stale catalog still bills
+    assert len(calls) == 1
+    pricing.invalidate_cache()  # next cache miss, inside the backoff window
+    assert _sonnet_input_cost() == 7
+    assert len(calls) == 1
+    pricing._AUTO_REFRESH_BLOCKED_UNTIL = time.monotonic() - 1  # backoff over
+    pricing.invalidate_cache()
+    _sonnet_input_cost()
+    assert len(calls) == 2
+
+
+def test_max_age_zero_disables_auto_refresh(pricing_bucket, monkeypatch):
+    calls = _stub_litellm(monkeypatch)
+    monkeypatch.setattr(pricing, "_PRICING_MAX_AGE", 0.0)
+    _write(_SONNET_AT_7, _ago(30))
+    assert _sonnet_input_cost() == 7
+    assert calls == []

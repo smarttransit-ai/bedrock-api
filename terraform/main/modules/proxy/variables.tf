@@ -51,7 +51,7 @@ variable "allowed_models_default" {
 }
 
 variable "litellm_source_url" {
-  description = "Upstream litellm price map URL the admin refresh endpoint pulls from."
+  description = "Upstream litellm price map URL used by pricing refresh."
   type        = string
   default     = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 }
@@ -60,6 +60,12 @@ variable "pricing_cache_ttl_s" {
   description = "Per-instance TTL (seconds) for the live pricing catalog read from S3."
   type        = number
   default     = 60
+}
+
+variable "pricing_max_age_s" {
+  description = "Auto-refresh the live pricing catalog from litellm once it is older than this many seconds (or absent). 0 disables (admin endpoint only)."
+  type        = number
+  default     = 86400
 }
 
 variable "throttling_rate_limit" {

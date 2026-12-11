@@ -75,6 +75,7 @@ module "proxy" {
   apigw_cloudwatch_role_already_set = var.apigw_cloudwatch_role_already_set
   litellm_source_url                = var.litellm_source_url
   pricing_cache_ttl_s               = var.pricing_cache_ttl_s
+  pricing_max_age_s                 = var.pricing_max_age_s
   log_retention_days                = var.log_retention_days
   allowed_models_default            = var.default_models
 

@@ -307,6 +307,7 @@ resource "aws_lambda_function" "proxy" {
       PRICING_BUCKET               = aws_s3_bucket.pricing.bucket
       LITELLM_SOURCE_URL           = var.litellm_source_url
       PRICING_CACHE_TTL_S          = tostring(var.pricing_cache_ttl_s)
+      PRICING_MAX_AGE_S            = tostring(var.pricing_max_age_s)
       PORT                         = "8080"
       AWS_LWA_PORT                 = "8080"
       AWS_LWA_INVOKE_MODE          = "RESPONSE_STREAM"

@@ -275,8 +275,12 @@ Revoking an already-revoked token is a no-op (exits 0).
 Pricing is served from a live catalog in S3 (`<name_prefix>-pricing-<account>`,
 object `pricing/catalog-v2.json`), cached per-instance for `pricing_cache_ttl_s`
 (default 60s). When the object is absent, unreachable or corrupt, the proxy falls back to
-the rates baked into the image (`DEFAULT_PRICING`). To update prices on a running
-deployment — no redeploy — re-pull from litellm via the admin endpoint.
+the rates baked into the image (`DEFAULT_PRICING`).
+
+The proxy re-pulls the catalog from litellm on its own once it is older than
+`pricing_max_age_s` (default 24 h) or absent; `0` turns this off (details in
+[lambda/proxy/README.md](lambda/proxy/README.md#pricing)). To refresh early (for example
+right after a new model ships), use the admin endpoint.
 
 **1. Mint an admin token** (a normal token plus admin rights):
 
@@ -312,7 +316,7 @@ abridged):
 ```bash
 curl -sS "$API_URL/admin/pricing" -H "Authorization: Bearer $(cat admin-token.txt)" | jq .
 # {"source":"live","meta":{"fetched_at":"…","source":"…","entry_count":442}}
-# or {"source":"default","meta":null}  ← no refresh yet; baked-in rates in use
+# or {"source":"default","meta":null}  ← no billed request yet, or auto-refresh off/failing; baked-in rates in use
 ```
 
 It is **all-or-nothing and validated** — the refresh writes S3 only if the rebuilt
@@ -323,7 +327,9 @@ pricing is left untouched** (detail is in the `pricing_refresh_failed` log, not 
 response). A non-admin token gets **`403 FORBIDDEN`**.
 
 The upstream source is `var.litellm_source_url`. The pricing bucket is versioned,
-so a bad refresh can be rolled back to a prior object version in S3.
+so a bad refresh can be rolled back to a prior object version in S3. Set
+`pricing_max_age_s = 0` and apply first: a restored version keeps its old `fetched_at`,
+so auto-refresh would otherwise overwrite it on the next cache miss.
 
 ---
 

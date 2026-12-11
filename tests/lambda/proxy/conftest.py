@@ -28,6 +28,9 @@ os.environ.setdefault("BEDROCK_REGION", "us-east-1")
 os.environ.setdefault("PRICING_BUCKET", "test-pricing")
 os.environ.setdefault("LITELLM_SOURCE_URL", "https://example.invalid/litellm.json")
 os.environ.setdefault("PRICING_CACHE_TTL_S", "60")
+# Auto-refresh off by default: most tests have no catalog (which reads as stale) and must
+# not reach litellm. Auto-refresh tests opt in by patching pricing._PRICING_MAX_AGE.
+os.environ["PRICING_MAX_AGE_S"] = "0"  # forced: a shell value must not leak in
 
 import boto3  # noqa: E402 (must come after env var setup)
 import pytest
@@ -75,6 +78,7 @@ def _reset_pricing_cache():
     import pricing
 
     pricing.invalidate_cache()
+    pricing._AUTO_REFRESH_BLOCKED_UNTIL = float("-inf")
     yield
 
 

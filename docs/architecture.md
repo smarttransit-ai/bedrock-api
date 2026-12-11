@@ -79,7 +79,7 @@ graph TB
     Handler -->|GetItem + UpdateItem| Usage
     Handler -->|UpdateItem| RateLimit
     Handler -->|routed by URL path| Bedrock
-    Handler -->|read live catalog (TTL); admin refresh writes| PricingS3
+    Handler -->|"read live catalog (TTL); auto/admin refresh writes"| PricingS3
     Handler -->|JSON logs| LogLambda
     Stage -->|access logs| LogAPI
     LogLambda -->|metric filters| Alarm
