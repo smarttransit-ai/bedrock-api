@@ -1,0 +1,5 @@
+# Backend state for the ATTAIN deployment (account 551428812609, profile roged10_attain).
+# Use with: terraform init -reconfigure -backend-config=attain.s3.tfbackend
+bucket         = "bedrock-api-tfstate-cc441c18"
+key            = "bedrock-api/terraform.tfstate"
+dynamodb_table = "bedrock-api-tfstate-lock"
