@@ -143,8 +143,9 @@ Before the first ccc apply, also decide `apigw_cloudwatch_role_already_set` (see
 | `throttling_rate_limit` | `20` | API Gateway stage steady-state rps |
 | `throttling_burst_limit` | `40` | API Gateway stage burst rps |
 | `apigw_cloudwatch_role_already_set` | `false` | Skip creating the account-level API Gateway CloudWatch role if already configured. `aws_api_gateway_account` is account-global. Check: `aws apigateway get-account`. |
-| `litellm_source_url` | litellm raw URL | Upstream price map the admin `POST /admin/pricing/refresh` endpoint pulls from. |
+| `litellm_source_url` | litellm raw URL | Upstream litellm price map URL used by pricing refresh. |
 | `pricing_cache_ttl_s` | `60` | Per-instance TTL (seconds) for the live pricing catalog read from S3. |
+| `pricing_max_age_s` | `86400` | Auto-refresh the live catalog from litellm once older than this (or absent). `0` disables (admin endpoint only). |
 
 ---
 

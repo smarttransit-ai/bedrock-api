@@ -77,8 +77,9 @@ The secret is **never** logged.
 | `BEDROCK_REGION` | — | `us-east-1` | AWS region for `bedrock-runtime` |
 | `ALLOWED_MODELS_DEFAULT` | — | `""` (no restriction) | Comma-separated model ID list; applies when a token has no `allowed_models` attribute. |
 | `PRICING_BUCKET` | — | — | S3 bucket holding the live pricing catalog (`pricing/catalog-v2.json`). Absent/unreachable/corrupt → baked-in `DEFAULT_PRICING`. |
-| `LITELLM_SOURCE_URL` | — | litellm raw URL | Upstream price map the refresh endpoint pulls from. |
+| `LITELLM_SOURCE_URL` | — | litellm raw URL | Upstream price map that refresh (auto and admin) pulls from. |
 | `PRICING_CACHE_TTL_S` | — | `60` | Per-instance TTL for the live catalog read from S3. |
+| `PRICING_MAX_AGE_S` | — | `86400` | Auto-refresh the live catalog once older than this (or absent); `0` disables. |
 
 `TOKENS_TABLE`, `USAGE_TABLE`, and `RATE_LIMIT_TABLE` are read at import time and
 cached across warm Lambda invocations.
@@ -128,13 +129,21 @@ bootstrap/availability fallback. An unknown model falls back to conservative Opu
 rates; a known model without a rate for the reported tier (including `reserved`) bills its
 Standard rate. Both emit a `pricing_fallback_rate` warning.
 
-**Refresh — `POST /admin/pricing/refresh` (admin token only):** re-pulls
-`LITELLM_SOURCE_URL`, rebuilds the catalog with the shared `pricing_catalog`
-transform, validates it (non-empty; not >20% smaller than `DEFAULT_PRICING`;
-required anchor models present with sane, in-band rates per tier), then writes S3 — all or
-nothing, so a bad pull never zeroes billing. Other instances pick up the new catalog
-within one TTL. An admin token is one whose row has `admin == True` (CLI:
-`bedrock-api issue --admin`).
+**Refresh:** re-pulls `LITELLM_SOURCE_URL`, rebuilds the catalog with the shared
+`pricing_catalog` transform, validates it (non-empty; not >20% smaller than
+`DEFAULT_PRICING`; required anchor models present with sane, in-band rates per tier), then
+writes S3 — all or nothing, so a bad pull never zeroes billing. Other instances pick up the
+new catalog within one TTL. It runs two ways:
+
+- **Automatically**, inline on the cache miss that finds the catalog older than
+  `PRICING_MAX_AGE_S` (default 24 h) or absent, so a fresh deployment fills its own
+  catalog. That one request pays the refresh (~1–3 s; a streaming response's close waits for it).
+  A failure never fails the request: billing keeps the catalog just read (or
+  `DEFAULT_PRICING`) and that instance skips auto-refresh for an hour.
+- **On demand** via `POST /admin/pricing/refresh` (admin token only), to force it early.
+  An admin token is one whose row has `admin == True` (CLI: `bedrock-api issue --admin`).
+
+Both log `pricing_refresh` / `pricing_refresh_failed` with `trigger` = `auto` or `admin`.
 
 `GET /admin/pricing` (admin only) returns the live catalog's provenance —
 `{"source": "live", "meta": {fetched_at, source, entry_count}}` when an object

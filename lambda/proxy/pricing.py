@@ -3,10 +3,11 @@ import json
 import logging
 import os
 import time
+from datetime import UTC, datetime
 
 from deps import get_s3
 from pricing_catalog import SERVICE_TIERS
-from pricing_store import load_live_catalog
+from pricing_store import load_live_object
 
 # Prices sourced from litellm community data (scripts/vendor/litellm_model_prices.json).
 # Refreshed via scripts/gen_pricing.py. See that file for the refresh procedure.
@@ -4703,6 +4704,13 @@ _PRICING_CACHE_TTL: float = 0.0
 _PRICING_TTL: float = float(os.environ.get("PRICING_CACHE_TTL_S", "60"))
 _PRICING_RETRY_TTL: float = 5.0
 
+# Auto-refresh. A catalog older than _PRICING_MAX_AGE seconds (or absent) is re-pulled
+# from litellm inline on the cache miss that notices it; 0 disables. After a failed
+# refresh this instance skips auto-refresh for _AUTO_REFRESH_BACKOFF_S.
+_PRICING_MAX_AGE: float = float(os.environ.get("PRICING_MAX_AGE_S", "86400"))
+_AUTO_REFRESH_BACKOFF_S: float = 3600.0
+_AUTO_REFRESH_BLOCKED_UNTIL: float = float("-inf")
+
 
 def _normalize_rates(rates: dict) -> PricingRates:
     output_rate = int(
@@ -4733,18 +4741,68 @@ def _normalize_pricing_map(raw_map: dict) -> PricingMap:
     }
 
 
+def _is_stale(obj: dict | None) -> bool:
+    """True if the live object is absent, undated or older than _PRICING_MAX_AGE."""
+    if obj is None:
+        return True
+    try:
+        fetched_at = datetime.fromisoformat(obj["meta"]["fetched_at"])
+        return (datetime.now(UTC) - fetched_at).total_seconds() > _PRICING_MAX_AGE
+    except Exception:
+        # Missing, unparseable or naive timestamp: no age can be computed, so refresh.
+        return True
+
+
+def _auto_refresh(s3) -> dict | None:
+    """Refresh the live catalog; return the written object, or None if disabled, backed
+    off or failed.
+
+    Never raises: a failure keeps current pricing and backs this instance off.
+    """
+    global _AUTO_REFRESH_BLOCKED_UNTIL
+    if _PRICING_MAX_AGE <= 0 or time.monotonic() < _AUTO_REFRESH_BLOCKED_UNTIL:
+        return None
+    from pricing_refresh import refresh_pricing  # lazy: pricing_refresh imports pricing
+
+    try:
+        obj = refresh_pricing(s3)
+    except Exception as exc:
+        logger.warning(
+            json.dumps({"event": "pricing_refresh_failed", "trigger": "auto", "error": str(exc)})
+        )
+        _AUTO_REFRESH_BLOCKED_UNTIL = time.monotonic() + _AUTO_REFRESH_BACKOFF_S
+        return None
+    logger.info(
+        json.dumps(
+            {
+                "event": "pricing_refresh",
+                "trigger": "auto",
+                "entry_count": obj["meta"]["entry_count"],
+                "fetched_at": obj["meta"]["fetched_at"],
+            }
+        )
+    )
+    return obj
+
+
 def _load_pricing() -> PricingMap:
     """Return the normalized pricing map: the live S3 catalog, else DEFAULT_PRICING.
 
     Per-instance TTL cache (see the cache globals). The live catalog is the single
-    runtime source; DEFAULT_PRICING is the bootstrap/availability fallback.
+    runtime source, refreshed inline when stale; DEFAULT_PRICING is the
+    bootstrap/availability fallback.
     """
     global _PRICING_CACHE, _PRICING_CACHE_AT, _PRICING_CACHE_TTL
     if _PRICING_CACHE is not None and time.monotonic() - _PRICING_CACHE_AT < _PRICING_CACHE_TTL:
         return _PRICING_CACHE
     try:
-        live = load_live_catalog(get_s3())
-        _PRICING_CACHE = _normalize_pricing_map(live if live is not None else DEFAULT_PRICING)
+        s3 = get_s3()
+        obj = load_live_object(s3)
+        if _is_stale(obj):
+            obj = _auto_refresh(s3) or obj
+        _PRICING_CACHE = _normalize_pricing_map(
+            obj["catalog"] if obj is not None else DEFAULT_PRICING
+        )
         ttl = _PRICING_TTL
     except Exception as exc:
         # Transient/corrupt S3 — serve baked-in rates, but re-check soon.

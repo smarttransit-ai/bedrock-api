@@ -23,3 +23,5 @@ apigw_cloudwatch_role_already_set = false
 # re-pulls from this URL; instances read the catalog from S3 with this TTL.
 litellm_source_url  = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 pricing_cache_ttl_s = 60
+# Auto-refresh the catalog from litellm once older than this (seconds); 0 disables.
+pricing_max_age_s = 86400

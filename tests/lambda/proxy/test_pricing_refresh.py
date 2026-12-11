@@ -6,8 +6,8 @@ import pytest
 from conftest import litellm_raw_from_catalog
 from pricing import DEFAULT_PRICING
 from pricing_catalog import build_catalog
-from pricing_refresh import refresh_pricing, validate_catalog
-from pricing_store import load_live_catalog
+from pricing_refresh import refresh_pricing, summarize, validate_catalog
+from pricing_store import load_live_object
 
 
 def _s3():
@@ -23,12 +23,13 @@ def _valid_catalog() -> dict:
     return build_catalog(_fixture_raw())
 
 
-def test_refresh_writes_s3_and_returns_summary(pricing_bucket, monkeypatch):
+def test_refresh_writes_s3_and_returns_written_object(pricing_bucket, monkeypatch):
     monkeypatch.setattr(pricing_refresh, "fetch_litellm", _fixture_raw)
-    summary = refresh_pricing(_s3())
-    assert summary["entry_count"] > 0
+    obj = refresh_pricing(_s3())
+    assert load_live_object(_s3()) == obj  # written
+    summary = summarize(obj)
+    assert summary["entry_count"] == len(obj["catalog"]) > 0
     assert "us.anthropic.claude-sonnet-4-6" in summary["anchors"]
-    assert load_live_catalog(_s3()) is not None  # written
 
 
 def test_refresh_failure_leaves_s3_untouched(pricing_bucket, monkeypatch):
@@ -38,7 +39,7 @@ def test_refresh_failure_leaves_s3_untouched(pricing_bucket, monkeypatch):
     monkeypatch.setattr(pricing_refresh, "fetch_litellm", boom)
     with pytest.raises(RuntimeError):
         refresh_pricing(_s3())
-    assert load_live_catalog(_s3()) is None  # nothing written
+    assert load_live_object(_s3()) is None  # nothing written
 
 
 def test_validate_rejects_empty():

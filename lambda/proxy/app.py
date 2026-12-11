@@ -15,6 +15,7 @@ Environment variables (optional):
   PRICING_BUCKET          — S3 bucket holding the live pricing catalog
   LITELLM_SOURCE_URL      — upstream litellm price map URL (refresh source)
   PRICING_CACHE_TTL_S     — live-catalog cache TTL in seconds (default: 60)
+  PRICING_MAX_AGE_S       — auto-refresh a live catalog older than this (default: 86400; 0 = off)
   MANTLE_ENDPOINT_URL     — bedrock-mantle base URL (default: derived from BEDROCK_REGION)
 
 Pre-flight order (cheap rejects first):
@@ -87,8 +88,8 @@ from mantle import (
 )
 from pricing import compute_cost, invalidate_cache
 from pricing_catalog import MANTLE_NAMESPACE, normalize_service_tier
-from pricing_refresh import refresh_pricing
-from pricing_store import load_live_meta
+from pricing_refresh import refresh_pricing, summarize
+from pricing_store import load_live_object
 from routes import ROUTE_CONVERSE, ROUTE_INVOKE, ROUTE_RESPONSES
 
 # Ensure INFO-level logs emit under uvicorn / Lambda Web Adapter (which does
@@ -544,8 +545,9 @@ async def admin_pricing_refresh(
 ):
     """POST /admin/pricing/refresh — re-pull pricing from litellm, validate, make it live.
 
-    Admin only. All-or-nothing: refresh_pricing only writes S3 if the rebuilt catalog
-    passes validation, so a failure leaves current pricing untouched.
+    Admin only; forces a refresh before the catalog goes stale. All-or-nothing:
+    refresh_pricing only writes S3 if the rebuilt catalog passes validation, so a
+    failure leaves current pricing untouched.
     """
     tokens_table, _, _ = tables
     try:
@@ -554,18 +556,22 @@ async def admin_pricing_refresh(
         # Direct error response — not a billed request, so no pricing_audit log.
         return _error_json(exc.status, exc.code, exc.message)
     try:
-        summary = refresh_pricing(s3)
+        summary = summarize(refresh_pricing(s3))
     except Exception as exc:
         # Detail (URL, boto/validation message) goes to the log, not the wire.
-        logger.exception(json.dumps({"event": "pricing_refresh_failed", "error": str(exc)}))
+        logger.exception(
+            json.dumps({"event": "pricing_refresh_failed", "trigger": "admin", "error": str(exc)})
+        )
         return _error_json(502, "REFRESH_FAILED", "pricing refresh failed")
     invalidate_cache()
     logger.info(
         json.dumps(
             {
                 "event": "pricing_refresh",
+                "trigger": "admin",
                 "token_id": admin_token_id,
                 "entry_count": summary["entry_count"],
+                "fetched_at": summary["fetched_at"],
             }
         )
     )
@@ -590,13 +596,13 @@ async def admin_pricing_status(
     except AuthError as exc:
         return _error_json(exc.status, exc.code, exc.message)
     try:
-        meta = load_live_meta(s3)
+        obj = load_live_object(s3)
     except Exception as exc:
         logger.exception(json.dumps({"event": "pricing_read_failed", "error": str(exc)}))
         return _error_json(502, "PRICING_READ_FAILED", "could not read live pricing")
-    if meta is None:
+    if obj is None:
         return JSONResponse({"source": "default", "meta": None})
-    return JSONResponse({"source": "live", "meta": meta})
+    return JSONResponse({"source": "live", "meta": obj.get("meta")})
 
 
 # ---------------------------------------------------------------------------

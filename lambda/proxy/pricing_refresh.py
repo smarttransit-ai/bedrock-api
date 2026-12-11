@@ -1,6 +1,7 @@
-"""On-demand pricing refresh: re-pull litellm → rebuild → validate → write S3.
+"""Pricing refresh: re-pull litellm → rebuild → validate → write S3.
 
-Exposed via the admin endpoint POST /admin/pricing/refresh. All-or-nothing: the S3
+Run automatically by ``pricing._load_pricing`` when the live catalog is stale, and on
+demand via the admin endpoint POST /admin/pricing/refresh. All-or-nothing: the S3
 write is the commit point, so any failure (fetch/parse/validation) leaves the
 current live catalog untouched.
 """
@@ -82,7 +83,7 @@ def validate_catalog(catalog: dict) -> None:
 
 
 def refresh_pricing(s3) -> dict:
-    """Fetch litellm → build → validate → write S3. Returns a summary; raises on failure."""
+    """Fetch litellm → build → validate → write S3. Return the written object; raise on failure."""
     raw = fetch_litellm()
     catalog = build_catalog(raw)
     validate_catalog(catalog)
@@ -93,8 +94,13 @@ def refresh_pricing(s3) -> dict:
         "entry_count": len(catalog),
     }
     save_live_catalog(s3, catalog, meta)
+    return {"catalog": catalog, "meta": meta}
+
+
+def summarize(obj: dict) -> dict:
+    """The admin refresh response: entry count, fetch time and the anchor models' rates."""
     return {
-        "entry_count": len(catalog),
-        "fetched_at": meta["fetched_at"],
-        "anchors": {mid: catalog[mid] for mid in _REQUIRED_MODEL_IDS},
+        "entry_count": obj["meta"]["entry_count"],
+        "fetched_at": obj["meta"]["fetched_at"],
+        "anchors": {mid: obj["catalog"][mid] for mid in _REQUIRED_MODEL_IDS},
     }

@@ -5,7 +5,7 @@ import pricing_refresh
 import pytest
 from conftest import _make_token, litellm_raw_from_catalog
 from pricing import DEFAULT_PRICING
-from pricing_store import load_live_catalog
+from pricing_store import load_live_object
 
 
 def _raw_scaled(factor: float = 1.0) -> dict:
@@ -72,7 +72,7 @@ def test_admin_happy_path_writes_and_busts_cache(admin_client, monkeypatch):
     resp = client.post("/admin/pricing/refresh", headers={"Authorization": f"Bearer {abearer}"})
     assert resp.status_code == 200
     assert resp.json()["entry_count"] > 0
-    assert load_live_catalog(boto3.client("s3", region_name="us-east-1")) is not None
+    assert load_live_object(boto3.client("s3", region_name="us-east-1")) is not None
 
     after, _, _, _, _ = compute_cost(anchor, "standard", 1000, 1000, 0, 0)
     assert after == base * 2  # cache was busted; the live (doubled) catalog is served
@@ -88,7 +88,7 @@ def test_admin_fetch_failure_502_pricing_unchanged(admin_client, monkeypatch):
     resp = client.post("/admin/pricing/refresh", headers={"Authorization": f"Bearer {abearer}"})
     assert resp.status_code == 502
     assert resp.json()["error"]["code"] == "REFRESH_FAILED"
-    assert load_live_catalog(boto3.client("s3", region_name="us-east-1")) is None
+    assert load_live_object(boto3.client("s3", region_name="us-east-1")) is None
 
 
 # --- GET /admin/pricing (status) ---
